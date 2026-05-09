@@ -1,0 +1,9 @@
+{
+  "$schema": "https://langgra.ph/schema.json",
+  "node_version": "20",
+  "dependencies": ["."],
+  "graphs": {
+    "coding_agent": "./src/graph.ts:graph"
+  },
+  "env": ".env"
+}

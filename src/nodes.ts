@@ -1,0 +1,420 @@
+import { interrupt } from "@langchain/langgraph";
+import { randomUUID } from "node:crypto";
+import { getConfig } from "./config.js";
+import { ModelRouter } from "./agents/modelRouter.js";
+import { appendLog, recordError, type CodingAgentGraphState, type CodingAgentGraphUpdate } from "./state.js";
+import type { CodingTask, MemoryRule, ReviewResult, WorkerResult } from "./types.js";
+import { Workspace } from "./tools/workspace.js";
+
+const config = getConfig();
+const workspace = new Workspace(config.workspaceRoot, config.commandTimeoutMs);
+const models = new ModelRouter(config);
+
+export const collectCodeContext = async (
+  state: CodingAgentGraphState,
+): Promise<CodingAgentGraphUpdate> => {
+  const runId = state.run_id || randomUUID();
+  const threadId = state.thread_id || runId;
+  const context = await workspace.collectContext();
+  return {
+    run_id: runId,
+    thread_id: threadId,
+    code_context_summary: context,
+    logs: appendLog(state, "collect_code_context", "Collected workspace context.", {
+      projectType: context.projectType,
+      languages: context.languages,
+    }),
+  };
+};
+
+export const understandRequirement = async (
+  state: CodingAgentGraphState,
+): Promise<CodingAgentGraphUpdate> => {
+  const response = await models.analyzeRequirement({
+    requirement: state.user_requirement,
+    context: state.code_context_summary,
+    humanResponses: state.human_responses,
+  });
+  return {
+    requirement_summary: response.value.requirement_summary,
+    assumptions: response.value.assumptions,
+    questions: response.value.questions,
+    logs: appendLog(state, "understand_requirement", "Requirement understanding completed.", {
+      usedFallback: response.usedFallback,
+      questions: response.value.questions,
+    }),
+  };
+};
+
+export const askUserIfBlocked = (
+  state: CodingAgentGraphState,
+): CodingAgentGraphUpdate => {
+  if (state.questions.length === 0) {
+    return {
+      logs: appendLog(state, "ask_user_if_blocked", "No blocking questions."),
+    };
+  }
+
+  const answer = interrupt({
+    type: "blocking_questions",
+    run_id: state.run_id,
+    thread_id: state.thread_id,
+    questions: state.questions,
+    requirement_summary: state.requirement_summary,
+    assumptions: state.assumptions,
+  });
+
+  return {
+    questions: [],
+    human_responses: [...state.human_responses, JSON.stringify(answer)],
+    logs: appendLog(state, "ask_user_if_blocked", "Received user answer and resumed.", {
+      answer,
+    }),
+  };
+};
+
+export const splitTasks = async (
+  state: CodingAgentGraphState,
+): Promise<CodingAgentGraphUpdate> => {
+  if (state.task_list.length > 0) {
+    return {
+      logs: appendLog(state, "split_tasks", "Existing task list found; skipped re-splitting."),
+    };
+  }
+
+  const response = await models.splitTasks({
+    requirement: state.user_requirement,
+    summary: state.requirement_summary,
+    assumptions: state.assumptions,
+    context: state.code_context_summary,
+  });
+  const tasks = response.value.tasks.map((task, index) => normalizeTask(task, index));
+  return {
+    task_list: tasks,
+    current_task_index: 0,
+    logs: appendLog(state, "split_tasks", "Task breakdown completed.", {
+      usedFallback: response.usedFallback,
+      taskCount: tasks.length,
+    }),
+  };
+};
+
+export const workerTaskStart = (
+  state: CodingAgentGraphState,
+): CodingAgentGraphUpdate => {
+  const task = state.task_list[state.current_task_index];
+  if (!task) {
+    return {
+      logs: appendLog(state, "worker_task_start", "No remaining Worker task."),
+    };
+  }
+
+  const updated = updateTask(state.task_list, task.id, {
+    status: "running",
+    attempts: task.attempts + 1,
+  });
+
+  return {
+    task_list: updated,
+    logs: appendLog(state, "worker_task_start", "Worker task started.", {
+      taskId: task.id,
+      attempt: task.attempts + 1,
+    }),
+  };
+};
+
+export const workerExecute = async (
+  state: CodingAgentGraphState,
+): Promise<CodingAgentGraphUpdate> => {
+  const task = state.task_list[state.current_task_index];
+  if (!task) {
+    return {};
+  }
+
+  try {
+    const response = await models.planWorkerTask({
+      task,
+      context: state.code_context_summary,
+      memoryRules: state.memory_rules,
+      previousResults: state.worker_results.filter((item) => item.taskId === task.id),
+    });
+    const modifiedFiles = await workspace.applyFilePatches(
+      response.value.filePatches,
+      task.allowedFiles,
+      task.forbiddenFiles,
+    );
+    const testCommands =
+      response.value.testCommands.length > 0
+        ? response.value.testCommands
+        : task.recommendedTestCommands;
+    const testResults = await workspace.runCommands(testCommands);
+    const failedTest = testResults.find((item) => item.exitCode !== 0 || item.timedOut);
+    const result: WorkerResult = {
+      taskId: task.id,
+      status: failedTest ? "error" : "completed",
+      modifiedFiles,
+      implementationNotes: response.value.explanation,
+      testCommands,
+      testResults,
+      risks: response.value.risks,
+      needsSupervisor: response.value.needsSupervisor,
+      error: failedTest?.stderr,
+      attempt: task.attempts,
+      completedAt: new Date().toISOString(),
+    };
+
+    return {
+      worker_results: [...state.worker_results, result],
+      task_list: updateTask(state.task_list, task.id, {
+        status: result.status === "completed" ? "passed" : "failed",
+      }),
+      logs: appendLog(state, "worker_execute", "Worker task completed.", {
+        taskId: task.id,
+        status: result.status,
+        usedFallback: response.usedFallback,
+        modifiedFiles,
+      }),
+    };
+  } catch (error) {
+    const recorded = recordError("worker_execute", error, task.id);
+    const result: WorkerResult = {
+      taskId: task.id,
+      status: "error",
+      modifiedFiles: [],
+      implementationNotes: "Worker failed before producing a valid implementation.",
+      testCommands: task.recommendedTestCommands,
+      testResults: [],
+      risks: ["Supervisor intervention required."],
+      needsSupervisor: true,
+      error: recorded.message,
+      attempt: task.attempts,
+      completedAt: new Date().toISOString(),
+    };
+    return {
+      errors: [...state.errors, recorded],
+      worker_results: [...state.worker_results, result],
+      task_list: updateTask(state.task_list, task.id, { status: "failed" }),
+      logs: appendLog(state, "worker_execute", "Worker errored.", recorded),
+    };
+  }
+};
+
+export const handleWorkerError = (
+  state: CodingAgentGraphState,
+): CodingAgentGraphUpdate => {
+  const task = state.task_list[state.current_task_index];
+  const latest = latestWorkerResult(state);
+  if (!task || !latest) {
+    return {};
+  }
+
+  const rule = maybeCreateMemoryRule(state, task, latest.error ?? "Unknown Worker error");
+  const guidance = [
+    task.supervisorGuidance,
+    `Previous Worker attempt failed: ${latest.error ?? "unknown error"}`,
+    "Keep the fix local to the current task and run the recommended self-tests.",
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  return {
+    memory_rules: rule ? [...state.memory_rules, rule] : state.memory_rules,
+    task_list: updateTask(state.task_list, task.id, {
+      supervisorGuidance: guidance,
+      status: "pending",
+    }),
+    logs: appendLog(state, "handle_worker_error", "Supervisor analyzed Worker error.", {
+      taskId: task.id,
+      createdMemoryRule: Boolean(rule),
+    }),
+  };
+};
+
+export const reviewTask = async (
+  state: CodingAgentGraphState,
+): Promise<CodingAgentGraphUpdate> => {
+  const task = state.task_list[state.current_task_index];
+  const result = latestWorkerResult(state);
+  if (!task || !result) {
+    return {};
+  }
+
+  const diff = await workspace.diffForFiles(result.modifiedFiles);
+  const response = await models.reviewWorkerResult({ task, result, diff });
+  const review = normalizeReview(response.value, task.id);
+  return {
+    review_results: [...state.review_results, review],
+    task_list: updateTask(state.task_list, task.id, {
+      status: review.status === "approved" ? "passed" : "failed",
+      supervisorGuidance:
+        review.status === "approved" ? task.supervisorGuidance : review.requiredFixes.join("\n"),
+    }),
+    logs: appendLog(state, "review_task", "Supervisor review completed.", {
+      taskId: task.id,
+      status: review.status,
+      usedFallback: response.usedFallback,
+    }),
+  };
+};
+
+export const handleReviewFailure = (
+  state: CodingAgentGraphState,
+): CodingAgentGraphUpdate => {
+  const task = state.task_list[state.current_task_index];
+  const latest = latestReviewResult(state);
+  if (!task || !latest) {
+    return {};
+  }
+
+  return {
+    task_list: updateTask(state.task_list, task.id, {
+      status: "pending",
+      supervisorGuidance: latest.requiredFixes.join("\n"),
+    }),
+    logs: appendLog(state, "handle_review_failure", "Review rejected task; Worker will retry.", {
+      taskId: task.id,
+      fixes: latest.requiredFixes,
+    }),
+  };
+};
+
+export const advanceTask = (
+  state: CodingAgentGraphState,
+): CodingAgentGraphUpdate => ({
+  current_task_index: state.current_task_index + 1,
+  logs: appendLog(state, "advance_task", "Advanced to next task.", {
+    current_task_index: state.current_task_index + 1,
+  }),
+});
+
+export const finalCheck = async (
+  state: CodingAgentGraphState,
+): Promise<CodingAgentGraphUpdate> => {
+  const response = await models.finalAssessment({
+    requirement: state.user_requirement,
+    tasks: state.task_list,
+    workerResults: state.worker_results,
+    reviewResults: state.review_results,
+    context: state.code_context_summary,
+  });
+  const missingTasks = response.value.missing_tasks.map((task, index) =>
+    normalizeTask(task, state.task_list.length + index),
+  );
+  return {
+    final_report: response.value.final_report,
+    task_list: [...state.task_list, ...missingTasks],
+    logs: appendLog(state, "final_check", "Final Supervisor check completed.", {
+      usedFallback: response.usedFallback,
+      missingTaskCount: missingTasks.length,
+    }),
+  };
+};
+
+export const finalDelivery = (
+  state: CodingAgentGraphState,
+): CodingAgentGraphUpdate => ({
+  final_report: state.final_report || "Run completed.",
+  logs: appendLog(state, "final_delivery", "Final delivery completed."),
+});
+
+export const routeAfterTaskStart = (state: CodingAgentGraphState): string => {
+  const task = state.task_list[state.current_task_index];
+  if (!task) {
+    return "final_check";
+  }
+  if (task.attempts >= config.maxWorkerAttempts && task.status === "failed") {
+    return "advance_task";
+  }
+  return "worker_execute";
+};
+
+export const routeAfterWorker = (state: CodingAgentGraphState): string => {
+  const result = latestWorkerResult(state);
+  return result?.status === "error" ? "handle_worker_error" : "review_task";
+};
+
+export const routeAfterWorkerError = (state: CodingAgentGraphState): string => {
+  const task = state.task_list[state.current_task_index];
+  if (!task || task.attempts >= config.maxWorkerAttempts) {
+    return "advance_task";
+  }
+  return "worker_task_start";
+};
+
+export const routeAfterReview = (state: CodingAgentGraphState): string => {
+  const review = latestReviewResult(state);
+  return review?.status === "approved" ? "advance_task" : "handle_review_failure";
+};
+
+export const routeAfterReviewFailure = (state: CodingAgentGraphState): string => {
+  const task = state.task_list[state.current_task_index];
+  if (!task || task.attempts >= config.maxWorkerAttempts) {
+    return "advance_task";
+  }
+  return "worker_task_start";
+};
+
+export const routeAfterFinalCheck = (state: CodingAgentGraphState): string =>
+  state.current_task_index < state.task_list.length ? "worker_task_start" : "final_delivery";
+
+const latestWorkerResult = (state: CodingAgentGraphState): WorkerResult | undefined =>
+  [...state.worker_results].reverse().find((item) => {
+    const task = state.task_list[state.current_task_index];
+    return task ? item.taskId === task.id : false;
+  });
+
+const latestReviewResult = (state: CodingAgentGraphState): ReviewResult | undefined =>
+  [...state.review_results].reverse().find((item) => {
+    const task = state.task_list[state.current_task_index];
+    return task ? item.taskId === task.id : false;
+  });
+
+const updateTask = (
+  tasks: CodingTask[],
+  taskId: string,
+  patch: Partial<CodingTask>,
+): CodingTask[] =>
+  tasks.map((task) => (task.id === taskId ? { ...task, ...patch } : task));
+
+const normalizeTask = (task: CodingTask, index: number): CodingTask => ({
+  ...task,
+  id: task.id || `task-${index + 1}`,
+  allowedFiles: task.allowedFiles?.length ? task.allowedFiles : ["*"],
+  forbiddenFiles: task.forbiddenFiles ?? [],
+  acceptanceCriteria: task.acceptanceCriteria ?? [],
+  recommendedTestCommands: task.recommendedTestCommands ?? [],
+  status: "pending",
+  attempts: Number(task.attempts ?? 0),
+});
+
+const normalizeReview = (review: ReviewResult, taskId: string): ReviewResult => ({
+  ...review,
+  taskId,
+  status: review.status === "approved" ? "approved" : "rejected",
+  requiredFixes: review.requiredFixes ?? [],
+  reviewedAt: review.reviewedAt || new Date().toISOString(),
+});
+
+const maybeCreateMemoryRule = (
+  state: CodingAgentGraphState,
+  task: CodingTask,
+  message: string,
+): MemoryRule | undefined => {
+  const sameMessageCount = state.errors.filter((item) => item.message === message).length;
+  const taskFailures = state.worker_results.filter(
+    (item) => item.taskId === task.id && item.status === "error",
+  ).length;
+  const shouldRemember = sameMessageCount >= 2 || taskFailures >= 2;
+  if (!shouldRemember) {
+    return undefined;
+  }
+  return {
+    rule_id: `rule-${randomUUID()}`,
+    title: "Repeated Worker failure constraint",
+    reason: "The same class of Worker failure repeated and may affect later tasks.",
+    scope: "current-run",
+    instruction: `Avoid repeating this failure: ${message}`,
+    examples: [task.title],
+    created_at: new Date().toISOString(),
+  };
+};
