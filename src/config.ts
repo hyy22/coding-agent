@@ -24,18 +24,18 @@ let loadedConfigFiles: string[] | undefined;
 export const getConfig = (): AppConfig => {
   const configFiles = loadConfigFiles();
   const workspaceRoot = path.resolve(
-    process.env.CODING_AGENT_WORKSPACE ?? process.cwd(),
+    process.env.CODING_AGENT_WORKSPACE || process.cwd(),
   );
   const checkpointDbPath = path.resolve(
-    process.env.CODING_AGENT_DB ?? path.join(userConfigDir, "checkpoints.sqlite"),
+    process.env.CODING_AGENT_DB || path.join(userConfigDir, "checkpoints.sqlite"),
   );
   mkdirSync(path.dirname(checkpointDbPath), { recursive: true });
 
   return {
     workspaceRoot,
     checkpointDbPath,
-    supervisorModel: process.env.SUPERVISOR_MODEL ?? "gpt-4.1",
-    workerModel: process.env.WORKER_MODEL ?? "gpt-4.1-mini",
+    supervisorModel: process.env.SUPERVISOR_MODEL || "gpt-4.1",
+    workerModel: process.env.WORKER_MODEL || "gpt-4.1-mini",
     supervisorApiKey:
       process.env.SUPERVISOR_OPENAI_API_KEY ||
       process.env.SUPERVISOR_API_KEY ||
@@ -52,8 +52,8 @@ export const getConfig = (): AppConfig => {
       process.env.WORKER_OPENAI_BASE_URL ||
       process.env.WORKER_BASE_URL ||
       process.env.OPENAI_BASE_URL,
-    maxWorkerAttempts: Number(process.env.CODING_AGENT_MAX_ATTEMPTS ?? 2),
-    commandTimeoutMs: Number(process.env.CODING_AGENT_COMMAND_TIMEOUT_MS ?? 120_000),
+    maxWorkerAttempts: Number(process.env.CODING_AGENT_MAX_ATTEMPTS || 2),
+    commandTimeoutMs: Number(process.env.CODING_AGENT_COMMAND_TIMEOUT_MS || 120_000),
     configFiles,
   };
 };

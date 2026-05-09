@@ -66,7 +66,8 @@ WORKER_OPENAI_API_KEY=...
 OPENAI_BASE_URL=...
 SUPERVISOR_OPENAI_BASE_URL=...
 WORKER_OPENAI_BASE_URL=...
-LANGSMITH_TRACING=true
+# Set to true only when LANGSMITH_API_KEY is configured.
+LANGSMITH_TRACING=false
 LANGSMITH_API_KEY=...
 LANGSMITH_PROJECT=coding-agent
 SUPERVISOR_MODEL=gpt-4.1
@@ -78,9 +79,10 @@ CODING_AGENT_WORKSPACE=.
 When `CODING_AGENT_DB` is unset, checkpoints are stored at
 `~/.coding-agent/checkpoints.sqlite`.
 
-When LangSmith tracing is enabled, LLM calls, node execution, tool-like
-workspace operations, errors, and logs are visible from LangSmith traces and
-LangGraph Studio.
+When LangSmith tracing is enabled with a valid `LANGSMITH_API_KEY`, LLM calls,
+node execution, tool-like workspace operations, errors, and logs are visible
+from LangSmith traces and LangGraph Studio. If tracing is enabled but no
+LangSmith API key is configured, the CLI disables tracing automatically.
 
 Project context collection is LLM-directed. The filesystem layer first provides
 the directory structure to the Supervisor LLM. The Supervisor chooses which
