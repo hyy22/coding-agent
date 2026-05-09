@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import type { CodeContextSummary, CommandResult, FilePatch } from "../types.js";
+import type { CommandResult, EvidenceFile, FilePatch, RawCodeContext } from "../types.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -23,37 +23,21 @@ export class Workspace {
     return resolved;
   }
 
-  async collectContext(): Promise<CodeContextSummary> {
-    const structure = await this.listTree(3);
-    const packageJson = await this.readOptional("package.json");
-    const tsconfig = await this.readOptional("tsconfig.json");
-    const projectRules = (
-      await Promise.all([
-        this.readOptional("AGENTS.md"),
-        this.readOptional(".cursorrules"),
-        this.readOptional(".github/copilot-instructions.md"),
-      ])
-    ).filter(Boolean);
+  async listStructure(maxDepth = 5): Promise<string[]> {
+    return this.listTree(maxDepth);
+  }
 
-    const commands = this.detectCommands(packageJson);
-    const gitDiff = await this.gitDiff();
-    const languages = this.detectLanguages(structure, packageJson, tsconfig);
+  async collectRawContext(input: {
+    structure: string[];
+    filePaths: string[];
+    includeGitDiff: boolean;
+  }): Promise<RawCodeContext> {
+    const selectedFiles = await this.readSelectedFiles(input.filePaths);
+    const gitDiff = input.includeGitDiff ? await this.gitDiff() : "";
 
     return {
-      projectType: this.detectProjectType(packageJson, tsconfig),
-      languages,
-      packageManager: await this.detectPackageManager(),
-      structure,
-      projectRules,
-      commands,
-      entryFiles: structure.filter((file) =>
-        /(^src\/(index|main|cli|agent|graph)\.ts$)|(^index\.(ts|js)$)|(^package\.json$)/.test(
-          normalizePath(file),
-        ),
-      ),
-      relevantModules: structure.filter((file) =>
-        /^(src|lib|app|packages)\//.test(normalizePath(file)),
-      ),
+      structure: input.structure,
+      selectedFiles,
       gitDiff,
     };
   }
@@ -203,69 +187,26 @@ export class Workspace {
     return trimText(await fs.readFile(absolute, "utf8"));
   }
 
-  private detectCommands(packageJson: string): CodeContextSummary["commands"] {
-    if (!packageJson) {
-      return {};
-    }
-    try {
-      const pkg = JSON.parse(packageJson) as { scripts?: Record<string, string> };
-      const scripts = pkg.scripts ?? {};
-      const runner = this.packageRunner();
-      return {
-        typecheck: scripts.typecheck ? `${runner} run typecheck` : undefined,
-        test: scripts.test ? `${runner} test` : undefined,
-        build: scripts.build ? `${runner} run build` : undefined,
-        lint: scripts.lint ? `${runner} run lint` : undefined,
-      };
-    } catch {
-      return {};
-    }
-  }
-
-  private detectProjectType(packageJson: string, tsconfig: string): string {
-    if (packageJson && tsconfig) {
-      return "TypeScript Node.js";
-    }
-    if (packageJson) {
-      return "Node.js";
-    }
-    return "unknown";
-  }
-
-  private detectLanguages(structure: string[], packageJson: string, tsconfig: string): string[] {
-    const languages = new Set<string>();
-    if (tsconfig || structure.some((file) => file.endsWith(".ts"))) {
-      languages.add("TypeScript");
-    }
-    if (packageJson || structure.some((file) => file.endsWith(".js"))) {
-      languages.add("JavaScript");
-    }
-    if (structure.some((file) => file.endsWith(".py"))) {
-      languages.add("Python");
-    }
-    return [...languages];
-  }
-
-  private async detectPackageManager(): Promise<string | undefined> {
-    if (existsSync(this.resolveInside("pnpm-lock.yaml"))) return "pnpm";
-    if (existsSync(this.resolveInside("yarn.lock"))) return "yarn";
-    if (existsSync(this.resolveInside("package-lock.json"))) return "npm";
-    if (existsSync(this.resolveInside("package.json"))) return "npm";
-    return undefined;
-  }
-
-  private packageRunner(): string {
-    if (existsSync(this.resolveInside("pnpm-lock.yaml"))) return "pnpm";
-    if (existsSync(this.resolveInside("yarn.lock"))) return "yarn";
-    return "npm";
-  }
-
   private async gitDiff(): Promise<string> {
     try {
       return trimText(await this.runGit(["diff", "--stat"]));
     } catch {
       return "";
     }
+  }
+
+  private async readSelectedFiles(filePaths: string[]): Promise<EvidenceFile[]> {
+    const selectedFiles: EvidenceFile[] = [];
+    for (const file of uniqueNormalizedPaths(filePaths).slice(0, 80)) {
+      if (!file || file.endsWith("/")) {
+        continue;
+      }
+      const content = await this.readOptional(file);
+      if (content) {
+        selectedFiles.push({ path: file, content });
+      }
+    }
+    return selectedFiles;
   }
 
   private async runGit(args: string[]): Promise<string> {
@@ -337,6 +278,10 @@ const splitCommand = (command: string): string[] => {
     part.replace(/^"(.+)"$/, "$1").replace(/^'(.+)'$/, "$1"),
   );
 };
+
+const uniqueNormalizedPaths = (filePaths: string[]): string[] => [
+  ...new Set(filePaths.map(normalizePath)),
+];
 
 const resolveExecutable = (
   command: string | undefined,

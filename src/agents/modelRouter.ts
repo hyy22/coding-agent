@@ -1,10 +1,14 @@
 import { HumanMessage, SystemMessage } from "@langchain/core/messages";
 import { ChatOpenAI } from "@langchain/openai";
+import { randomUUID } from "node:crypto";
 import type { AppConfig } from "../config.js";
 import type {
   CodeContextSummary,
   CodingTask,
+  ContextFileSelection,
+  MemoryRuleDecision,
   ModelResponse,
+  RawCodeContext,
   ReviewResult,
   WorkerPlan,
   WorkerResult,
@@ -27,6 +31,45 @@ export interface FinalAssessment {
 
 export class ModelRouter {
   constructor(private readonly config: AppConfig) {}
+
+  async selectContextFiles(input: {
+    requirement: string;
+    structure: string[];
+  }): Promise<ModelResponse<ContextFileSelection>> {
+    return this.invokeJson(
+      "supervisor",
+      `You are the Supervisor strong model.
+You are given only the repository directory structure and the user requirement.
+Choose which files should be read to understand project type, language, project rules, relevant commands, entry files, related modules, and current implementation constraints.
+Do not assume frontend, backend, Node.js, TypeScript, or any framework from naming alone; choose files that provide evidence.
+Return strict JSON: {"filePaths": string[], "includeGitDiff": boolean, "rationale": string}.
+Keep filePaths focused and ordered by value. Do not include directories.`,
+      JSON.stringify(input, null, 2),
+      () => ({
+        filePaths: [],
+        includeGitDiff: false,
+        rationale:
+          "Fallback mode cannot make Supervisor file-selection decisions without model credentials.",
+      }),
+    );
+  }
+
+  async summarizeCodeContext(input: {
+    requirement: string;
+    rawContext: RawCodeContext;
+  }): Promise<ModelResponse<CodeContextSummary>> {
+    return this.invokeJson(
+      "supervisor",
+      `You are the Supervisor strong model.
+Analyze the raw repository facts and produce a concise CodeContextSummary.
+Do not assume this is a frontend project. Do not assume Node.js, TypeScript, or any framework unless the raw facts support it.
+Prefer "unknown" and empty arrays over unsupported guesses.
+Map selected file contents to typecheck/test/build/lint commands only when the evidence clearly supports the mapping.
+Return strict JSON with keys: projectType, languages, packageManager, structure, projectRules, commands, entryFiles, relevantModules, gitDiff.`,
+      JSON.stringify(input, null, 2),
+      () => fallbackCodeContext(input.rawContext),
+    );
+  }
 
   async analyzeRequirement(input: {
     requirement: string;
@@ -116,6 +159,30 @@ Return strict JSON: {"final_report": string, "missing_tasks": CodingTask[]}.`,
     );
   }
 
+  async decideMemoryRule(input: {
+    task: CodingTask;
+    errorMessage: string;
+    workerResults: WorkerResult[];
+    existingMemoryRules: unknown[];
+  }): Promise<ModelResponse<MemoryRuleDecision>> {
+    return this.invokeJson(
+      "supervisor",
+      `You are the Supervisor strong model.
+Decide whether a Worker error should become a runtime memory rule.
+Only create a rule if one of these is true:
+1. Same class of error repeats.
+2. Error comes from a fixed project constraint.
+3. Error comes from a fixed environment limitation.
+4. Error affects later Workers.
+5. Error is a long-term development norm.
+Do not create rules for one-off errors, temporary paths, or temporary debugging conclusions.
+Return strict JSON: {"shouldCreate": boolean, "rule": optional MemoryRule, "guidance": string, "reason": string}.
+If shouldCreate is true, rule must include rule_id, title, reason, scope, instruction, examples, created_at.`,
+      JSON.stringify(input, null, 2),
+      () => fallbackMemoryDecision(input),
+    );
+  }
+
   private async invokeJson<T>(
     role: "supervisor" | "worker",
     systemPrompt: string,
@@ -130,6 +197,9 @@ Return strict JSON: {"final_report": string, "missing_tasks": CodingTask[]}.`,
     const model = new ChatOpenAI({
       model: role === "supervisor" ? this.config.supervisorModel : this.config.workerModel,
       temperature: role === "supervisor" ? 0.1 : 0.2,
+      configuration: this.baseURLForRole(role)
+        ? { baseURL: this.baseURLForRole(role) }
+        : undefined,
       tags: [`coding-agent:${role}`],
       metadata: { role },
     });
@@ -145,6 +215,10 @@ Return strict JSON: {"final_report": string, "missing_tasks": CodingTask[]}.`,
       usedFallback: false,
     };
   }
+
+  private baseURLForRole(role: "supervisor" | "worker"): string | undefined {
+    return role === "supervisor" ? this.config.supervisorBaseURL : this.config.workerBaseURL;
+  }
 }
 
 const parseJson = <T>(raw: string): T => {
@@ -158,13 +232,29 @@ const parseJson = <T>(raw: string): T => {
   return JSON.parse(candidate.slice(start, end + 1)) as T;
 };
 
+const fallbackCodeContext = (raw: RawCodeContext): CodeContextSummary => {
+  return {
+    projectType: "unknown",
+    languages: [],
+    packageManager: undefined,
+    structure: raw.structure,
+    projectRules: [],
+    commands: {},
+    entryFiles: [],
+    relevantModules: [],
+    gitDiff: raw.gitDiff,
+  };
+};
+
 const fallbackRequirement = (
   requirement: string,
   context: CodeContextSummary,
 ): RequirementAnalysis => ({
   requirement_summary: requirement.trim(),
   assumptions: [
-    `Project type is treated as ${context.projectType}.`,
+    context.projectType === "unknown"
+      ? "Project type is unknown because no Supervisor LLM context analysis is available."
+      : `Project type was provided by Supervisor context analysis as ${context.projectType}.`,
     "Non-blocking implementation choices are decided by the Supervisor and recorded in the task plan.",
   ],
   questions: [],
@@ -189,13 +279,45 @@ const fallbackTasks = (input: {
           "CLI supports run, resume, inspect, and reset.",
           "Checkpoint state contains required fields.",
         ],
-        recommendedTestCommands: commands.length > 0 ? commands : ["npm run typecheck"],
+        recommendedTestCommands: commands,
         status: "pending",
         attempts: 0,
       },
     ],
   };
 };
+
+const fallbackMemoryDecision = (input: {
+  task: CodingTask;
+  errorMessage: string;
+  workerResults: WorkerResult[];
+}): MemoryRuleDecision => {
+  const failures = input.workerResults.filter(
+    (item) => item.taskId === input.task.id && item.status === "error",
+  );
+  const shouldCreate = failures.length >= 2;
+  return {
+    shouldCreate,
+    rule: shouldCreate
+      ? {
+          rule_id: `rule-${randomUUID()}`,
+          title: "Repeated Worker failure constraint",
+          reason:
+            "Fallback mode observed repeated failures for the same task; a Supervisor LLM should refine this decision when configured.",
+          scope: "current-run",
+          instruction: `Avoid repeating this failure: ${input.errorMessage}`,
+          examples: [input.task.title],
+          created_at: new Date().toISOString(),
+        }
+      : undefined,
+    guidance:
+      "Analyze the Worker failure, keep the fix local to the current task, and run the recommended self-tests.",
+    reason: shouldCreate
+      ? "Repeated Worker failure in fallback mode."
+      : "Single Worker failure in fallback mode; no durable rule is justified.",
+  };
+};
+
 
 const fallbackReview = (
   task: CodingTask,

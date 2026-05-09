@@ -7,6 +7,8 @@ export interface AppConfig {
   checkpointDbPath: string;
   supervisorModel: string;
   workerModel: string;
+  supervisorBaseURL?: string;
+  workerBaseURL?: string;
   maxWorkerAttempts: number;
   commandTimeoutMs: number;
 }
@@ -25,6 +27,12 @@ export const getConfig = (): AppConfig => {
     checkpointDbPath,
     supervisorModel: process.env.SUPERVISOR_MODEL ?? "gpt-4.1",
     workerModel: process.env.WORKER_MODEL ?? "gpt-4.1-mini",
+    supervisorBaseURL:
+      process.env.SUPERVISOR_OPENAI_BASE_URL ||
+      process.env.OPENAI_BASE_URL,
+    workerBaseURL:
+      process.env.WORKER_OPENAI_BASE_URL ||
+      process.env.OPENAI_BASE_URL,
     maxWorkerAttempts: Number(process.env.CODING_AGENT_MAX_ATTEMPTS ?? 2),
     commandTimeoutMs: Number(process.env.CODING_AGENT_COMMAND_TIMEOUT_MS ?? 120_000),
   };

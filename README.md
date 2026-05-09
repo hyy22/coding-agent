@@ -23,8 +23,11 @@ coding-agent reset --thread-id xxx
 
 - LangGraph Studio configuration in `langgraph.json`.
 - Strong/weak model routing through `SUPERVISOR_MODEL` and `WORKER_MODEL`.
+- OpenAI-compatible custom endpoint support with separate Supervisor and Worker
+  base URLs.
 - Local fallback mode when `OPENAI_API_KEY` is not set, useful for validating
-  graph and CLI wiring without model calls.
+  graph and CLI wiring without model calls. Fallback mode is conservative and
+  does not infer project type, language, or framework.
 
 ## Quick Start
 
@@ -48,6 +51,9 @@ Copy `.env.example` to `.env` and fill in values as needed:
 
 ```bash
 OPENAI_API_KEY=...
+OPENAI_BASE_URL=...
+SUPERVISOR_OPENAI_BASE_URL=...
+WORKER_OPENAI_BASE_URL=...
 LANGSMITH_TRACING=true
 LANGSMITH_API_KEY=...
 LANGSMITH_PROJECT=coding-agent
@@ -60,6 +66,15 @@ CODING_AGENT_WORKSPACE=.
 When LangSmith tracing is enabled, LLM calls, node execution, tool-like
 workspace operations, errors, and logs are visible from LangSmith traces and
 LangGraph Studio.
+
+Project context collection is LLM-directed. The filesystem layer first provides
+the directory structure to the Supervisor LLM. The Supervisor chooses which
+files to read and whether git diff is needed. The filesystem layer then reads
+only those selected files and returns the raw contents. The Supervisor is
+responsible for interpreting that evidence into project type, languages, entry
+files, related modules, project rules, and recommended commands. The framework
+does not assume the project is frontend, backend, Node.js, or TypeScript unless
+the Supervisor summary says so.
 
 ## LangGraph Studio
 
@@ -132,8 +147,10 @@ commands with destructive or shell-control syntax.
 
 ## Memory Rules
 
-Runtime memory rules are only added to graph state when a Worker failure repeats
-or is likely to affect later Workers. Each rule includes:
+Runtime memory rules are only added to graph state when the Supervisor LLM
+decides a Worker failure meets the rule-writing criteria, such as repeated
+errors, fixed project constraints, fixed environment limits, or constraints that
+will affect later Workers. Each rule includes:
 
 - `rule_id`
 - `title`

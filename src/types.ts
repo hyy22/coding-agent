@@ -4,6 +4,23 @@ export type ReviewStatus = "approved" | "rejected";
 
 export type AgentRole = "supervisor" | "worker";
 
+export interface EvidenceFile {
+  path: string;
+  content: string;
+}
+
+export interface RawCodeContext {
+  structure: string[];
+  selectedFiles: EvidenceFile[];
+  gitDiff: string;
+}
+
+export interface ContextFileSelection {
+  filePaths: string[];
+  includeGitDiff: boolean;
+  rationale: string;
+}
+
 export interface CodeContextSummary {
   projectType: string;
   languages: string[];
@@ -96,6 +113,13 @@ export interface MemoryRule {
   instruction: string;
   examples: string[];
   created_at: string;
+}
+
+export interface MemoryRuleDecision {
+  shouldCreate: boolean;
+  rule?: MemoryRule;
+  guidance: string;
+  reason: string;
 }
 
 export interface AgentError {

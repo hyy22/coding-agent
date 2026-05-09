@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { getConfig } from "./config.js";
 import { ModelRouter } from "./agents/modelRouter.js";
 import { appendLog, recordError, type CodingAgentGraphState, type CodingAgentGraphUpdate } from "./state.js";
-import type { CodingTask, MemoryRule, ReviewResult, WorkerResult } from "./types.js";
+import type { CodingTask, ReviewResult, WorkerResult } from "./types.js";
 import { Workspace } from "./tools/workspace.js";
 
 const config = getConfig();
@@ -15,12 +15,30 @@ export const collectCodeContext = async (
 ): Promise<CodingAgentGraphUpdate> => {
   const runId = state.run_id || randomUUID();
   const threadId = state.thread_id || runId;
-  const context = await workspace.collectContext();
+  const structure = await workspace.listStructure();
+  const selection = await models.selectContextFiles({
+    requirement: state.user_requirement,
+    structure,
+  });
+  const rawContext = await workspace.collectRawContext({
+    structure,
+    filePaths: selection.value.filePaths,
+    includeGitDiff: selection.value.includeGitDiff,
+  });
+  const response = await models.summarizeCodeContext({
+    requirement: state.user_requirement,
+    rawContext,
+  });
+  const context = response.value;
   return {
     run_id: runId,
     thread_id: threadId,
     code_context_summary: context,
-    logs: appendLog(state, "collect_code_context", "Collected workspace context.", {
+    logs: appendLog(state, "collect_code_context", "Supervisor summarized workspace context.", {
+      fileSelectionUsedFallback: selection.usedFallback,
+      usedFallback: response.usedFallback,
+      selectedFiles: selection.value.filePaths,
+      includeGitDiff: selection.value.includeGitDiff,
       projectType: context.projectType,
       languages: context.languages,
     }),
@@ -199,20 +217,26 @@ export const workerExecute = async (
   }
 };
 
-export const handleWorkerError = (
+export const handleWorkerError = async (
   state: CodingAgentGraphState,
-): CodingAgentGraphUpdate => {
+): Promise<CodingAgentGraphUpdate> => {
   const task = state.task_list[state.current_task_index];
   const latest = latestWorkerResult(state);
   if (!task || !latest) {
     return {};
   }
 
-  const rule = maybeCreateMemoryRule(state, task, latest.error ?? "Unknown Worker error");
+  const decision = await models.decideMemoryRule({
+    task,
+    errorMessage: latest.error ?? "Unknown Worker error",
+    workerResults: state.worker_results,
+    existingMemoryRules: state.memory_rules,
+  });
+  const rule = decision.value.shouldCreate ? decision.value.rule : undefined;
   const guidance = [
     task.supervisorGuidance,
     `Previous Worker attempt failed: ${latest.error ?? "unknown error"}`,
-    "Keep the fix local to the current task and run the recommended self-tests.",
+    decision.value.guidance,
   ]
     .filter(Boolean)
     .join("\n");
@@ -226,6 +250,8 @@ export const handleWorkerError = (
     logs: appendLog(state, "handle_worker_error", "Supervisor analyzed Worker error.", {
       taskId: task.id,
       createdMemoryRule: Boolean(rule),
+      usedFallback: decision.usedFallback,
+      reason: decision.value.reason,
     }),
   };
 };
@@ -394,27 +420,3 @@ const normalizeReview = (review: ReviewResult, taskId: string): ReviewResult => 
   requiredFixes: review.requiredFixes ?? [],
   reviewedAt: review.reviewedAt || new Date().toISOString(),
 });
-
-const maybeCreateMemoryRule = (
-  state: CodingAgentGraphState,
-  task: CodingTask,
-  message: string,
-): MemoryRule | undefined => {
-  const sameMessageCount = state.errors.filter((item) => item.message === message).length;
-  const taskFailures = state.worker_results.filter(
-    (item) => item.taskId === task.id && item.status === "error",
-  ).length;
-  const shouldRemember = sameMessageCount >= 2 || taskFailures >= 2;
-  if (!shouldRemember) {
-    return undefined;
-  }
-  return {
-    rule_id: `rule-${randomUUID()}`,
-    title: "Repeated Worker failure constraint",
-    reason: "The same class of Worker failure repeated and may affect later tasks.",
-    scope: "current-run",
-    instruction: `Avoid repeating this failure: ${message}`,
-    examples: [task.title],
-    created_at: new Date().toISOString(),
-  };
-};
