@@ -47,7 +47,17 @@ npm run dev -- inspect --thread-id xxx
 
 ## Environment
 
-Copy `.env.example` to `.env` and fill in values as needed:
+Configuration can live in a user-level file or a project-level file:
+
+- `~/.coding-agent/.env`
+- `~/.coding-agent/config.env`
+- `./.env`
+
+Project `.env` values override user-level config. Real environment variables
+still have the highest priority. You can also point to an extra config file with
+`CODING_AGENT_CONFIG=/path/to/file.env`.
+
+Copy `.env.example` to one of those paths and fill in values as needed:
 
 ```bash
 OPENAI_API_KEY=...
@@ -59,9 +69,12 @@ LANGSMITH_API_KEY=...
 LANGSMITH_PROJECT=coding-agent
 SUPERVISOR_MODEL=gpt-4.1
 WORKER_MODEL=gpt-4.1-mini
-CODING_AGENT_DB=.coding-agent/checkpoints.sqlite
+CODING_AGENT_DB=
 CODING_AGENT_WORKSPACE=.
 ```
+
+When `CODING_AGENT_DB` is unset, checkpoints are stored at
+`~/.coding-agent/checkpoints.sqlite`.
 
 When LangSmith tracing is enabled, LLM calls, node execution, tool-like
 workspace operations, errors, and logs are visible from LangSmith traces and

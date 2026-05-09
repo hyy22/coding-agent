@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import "dotenv/config";
 import { Command as CliCommand } from "commander";
 import { Command as GraphCommand } from "@langchain/langgraph";
 import { randomUUID } from "node:crypto";

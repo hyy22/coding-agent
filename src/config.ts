@@ -1,5 +1,6 @@
-import "dotenv/config";
-import { mkdirSync } from "node:fs";
+import { parse } from "dotenv";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 export interface AppConfig {
@@ -11,14 +12,20 @@ export interface AppConfig {
   workerBaseURL?: string;
   maxWorkerAttempts: number;
   commandTimeoutMs: number;
+  configFiles: string[];
 }
 
+const originalEnvKeys = new Set(Object.keys(process.env));
+const userConfigDir = path.join(os.homedir(), ".coding-agent");
+let loadedConfigFiles: string[] | undefined;
+
 export const getConfig = (): AppConfig => {
+  const configFiles = loadConfigFiles();
   const workspaceRoot = path.resolve(
     process.env.CODING_AGENT_WORKSPACE ?? process.cwd(),
   );
   const checkpointDbPath = path.resolve(
-    process.env.CODING_AGENT_DB ?? ".coding-agent/checkpoints.sqlite",
+    process.env.CODING_AGENT_DB ?? path.join(userConfigDir, "checkpoints.sqlite"),
   );
   mkdirSync(path.dirname(checkpointDbPath), { recursive: true });
 
@@ -35,5 +42,54 @@ export const getConfig = (): AppConfig => {
       process.env.OPENAI_BASE_URL,
     maxWorkerAttempts: Number(process.env.CODING_AGENT_MAX_ATTEMPTS ?? 2),
     commandTimeoutMs: Number(process.env.CODING_AGENT_COMMAND_TIMEOUT_MS ?? 120_000),
+    configFiles,
   };
+};
+
+export const loadConfigFiles = (): string[] => {
+  if (loadedConfigFiles) {
+    return loadedConfigFiles;
+  }
+
+  const explicitConfig = process.env.CODING_AGENT_CONFIG
+    ? [path.resolve(process.env.CODING_AGENT_CONFIG)]
+    : [];
+  const userConfigs = [
+    path.join(userConfigDir, ".env"),
+    path.join(userConfigDir, "config.env"),
+  ];
+  const projectConfigs = [path.resolve(process.cwd(), ".env")];
+
+  const loaded: string[] = [];
+  for (const configPath of [...userConfigs, ...explicitConfig]) {
+    if (applyEnvFile(configPath, false)) {
+      loaded.push(configPath);
+    }
+  }
+  for (const configPath of projectConfigs) {
+    if (applyEnvFile(configPath, true)) {
+      loaded.push(configPath);
+    }
+  }
+
+  loadedConfigFiles = loaded;
+  return loadedConfigFiles;
+};
+
+const applyEnvFile = (configPath: string, allowOverrideLoaded: boolean): boolean => {
+  if (!existsSync(configPath)) {
+    return false;
+  }
+
+  const parsed = parse(readFileSync(configPath));
+  for (const [key, value] of Object.entries(parsed)) {
+    if (originalEnvKeys.has(key)) {
+      continue;
+    }
+    if (!allowOverrideLoaded && process.env[key] !== undefined) {
+      continue;
+    }
+    process.env[key] = value;
+  }
+  return true;
 };
