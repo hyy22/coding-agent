@@ -191,6 +191,12 @@ export const workerExecute = async (
         status: result.status,
         usedFallback: response.usedFallback,
         modifiedFiles,
+        testCommands,
+        testResults: testResults.map((item) => ({
+          command: item.command,
+          exitCode: item.exitCode,
+          timedOut: item.timedOut,
+        })),
       }),
     };
   } catch (error) {

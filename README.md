@@ -21,6 +21,11 @@ coding-agent inspect --thread-id xxx
 coding-agent reset --thread-id xxx
 ```
 
+`run` and `resume` stream progress logs while the graph executes. Each log line
+includes the node name, message, and concise metadata such as fallback usage,
+task id, attempt count, review status, modified files, and test summaries. Use
+`--quiet` to suppress progress logs when only the final result is needed.
+
 - LangGraph Studio configuration in `langgraph.json`.
 - Strong/weak model routing through `SUPERVISOR_MODEL` and `WORKER_MODEL`.
 - OpenAI-compatible custom endpoint and API key support with separate
@@ -134,6 +139,7 @@ The graph state contains the required resumable fields:
 - `memory_rules`
 - `errors`
 - `final_report`
+- `logs`
 
 LangGraph writes checkpoints at every super-step. The graph uses separate nodes
 for requirement understanding, user interruption, task splitting, Worker start,
