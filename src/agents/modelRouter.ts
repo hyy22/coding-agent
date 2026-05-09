@@ -189,13 +189,15 @@ If shouldCreate is true, rule must include rule_id, title, reason, scope, instru
     userPrompt: string,
     fallback: () => T,
   ): Promise<ModelResponse<T>> {
-    if (!process.env.OPENAI_API_KEY) {
+    const apiKey = this.apiKeyForRole(role);
+    if (!apiKey) {
       const value = fallback();
       return { value, raw: JSON.stringify(value), usedFallback: true };
     }
 
     const model = new ChatOpenAI({
       model: role === "supervisor" ? this.config.supervisorModel : this.config.workerModel,
+      apiKey,
       temperature: role === "supervisor" ? 0.1 : 0.2,
       configuration: this.baseURLForRole(role)
         ? { baseURL: this.baseURLForRole(role) }
@@ -218,6 +220,10 @@ If shouldCreate is true, rule must include rule_id, title, reason, scope, instru
 
   private baseURLForRole(role: "supervisor" | "worker"): string | undefined {
     return role === "supervisor" ? this.config.supervisorBaseURL : this.config.workerBaseURL;
+  }
+
+  private apiKeyForRole(role: "supervisor" | "worker"): string | undefined {
+    return role === "supervisor" ? this.config.supervisorApiKey : this.config.workerApiKey;
   }
 }
 

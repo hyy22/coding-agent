@@ -23,11 +23,11 @@ coding-agent reset --thread-id xxx
 
 - LangGraph Studio configuration in `langgraph.json`.
 - Strong/weak model routing through `SUPERVISOR_MODEL` and `WORKER_MODEL`.
-- OpenAI-compatible custom endpoint support with separate Supervisor and Worker
-  base URLs.
-- Local fallback mode when `OPENAI_API_KEY` is not set, useful for validating
-  graph and CLI wiring without model calls. Fallback mode is conservative and
-  does not infer project type, language, or framework.
+- OpenAI-compatible custom endpoint and API key support with separate
+  Supervisor and Worker settings.
+- Local fallback mode when a role has no configured API key, useful for
+  validating graph and CLI wiring without model calls. Fallback mode is
+  conservative and does not infer project type, language, or framework.
 
 ## Quick Start
 
@@ -61,6 +61,8 @@ Copy `.env.example` to one of those paths and fill in values as needed:
 
 ```bash
 OPENAI_API_KEY=...
+SUPERVISOR_OPENAI_API_KEY=...
+WORKER_OPENAI_API_KEY=...
 OPENAI_BASE_URL=...
 SUPERVISOR_OPENAI_BASE_URL=...
 WORKER_OPENAI_BASE_URL=...
