@@ -125,6 +125,33 @@ filePatches is an array of {path, content} full-file replacements. If you cannot
     );
   }
 
+  async planSupervisorTakeoverTask(input: {
+    task: CodingTask;
+    context: CodeContextSummary;
+    memoryRules: unknown[];
+    previousResults: WorkerResult[];
+    reviewResults: ReviewResult[];
+    maxWorkerAttempts: number;
+  }): Promise<ModelResponse<WorkerPlan>> {
+    return this.invokeJson(
+      "supervisor",
+      `You are the strong Supervisor model taking over a coding task after the Worker could not complete it within the configured attempt limit.
+Execute only the assigned task. Respect allowedFiles and forbiddenFiles exactly.
+Use previous Worker failures, review feedback, runtime memory rules, and code context to avoid repeating failed approaches.
+Return strict JSON with keys: explanation, filePatches, testCommands, risks, needsSupervisor.
+filePatches is an array of {path, content} full-file replacements. If you cannot safely produce a patch, return an empty array and needsSupervisor true.`,
+      JSON.stringify(input, null, 2),
+      () => ({
+        explanation:
+          "No supervisor model credentials were available, so Supervisor takeover could not modify files.",
+        filePatches: [],
+        testCommands: input.task.recommendedTestCommands,
+        risks: ["Supervisor takeover fallback mode cannot implement code changes."],
+        needsSupervisor: true,
+      }),
+    );
+  }
+
   async reviewWorkerResult(input: {
     task: CodingTask;
     result: WorkerResult;

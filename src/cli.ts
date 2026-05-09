@@ -195,6 +195,9 @@ function formatLogData(data: unknown): string {
   addPart(parts, "fallback", data.usedFallback);
   addPart(parts, "task", data.taskId);
   addPart(parts, "attempt", data.attempt);
+  addPart(parts, "attempts", data.attempts);
+  addPart(parts, "maxAttempts", data.maxWorkerAttempts);
+  addPart(parts, "executor", data.executor);
   addPart(parts, "status", data.status);
   addPart(parts, "tasks", data.taskCount);
   addPart(parts, "missing", data.missingTaskCount);

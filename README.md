@@ -78,8 +78,9 @@ LANGSMITH_PROJECT=coding-agent
 SUPERVISOR_MODEL=gpt-4.1
 WORKER_MODEL=gpt-4.1-mini
 CODING_AGENT_DB=
-CODING_AGENT_WORKSPACE=.
+CODING_AGENT_WORKSPACE=
 CODING_AGENT_RECURSION_LIMIT=250
+CODING_AGENT_MAX_ATTEMPTS=2
 ```
 
 When `CODING_AGENT_DB` is unset, checkpoints are stored at
@@ -88,6 +89,10 @@ When `CODING_AGENT_DB` is unset, checkpoints are stored at
 `CODING_AGENT_RECURSION_LIMIT` controls the LangGraph super-step limit for one
 run or resume invocation. The default is `250` so sequential multi-task runs and
 retry/review loops can finish without hitting LangGraph's default limit of `25`.
+
+`CODING_AGENT_MAX_ATTEMPTS` controls how many failed Worker attempts are allowed
+for one task before the Supervisor directly takes over that task. The default is
+`2`.
 
 When LangSmith tracing is enabled with a valid `LANGSMITH_API_KEY`, LLM calls,
 node execution, tool-like workspace operations, errors, and logs are visible
@@ -156,6 +161,7 @@ START
   -> split_tasks
   -> worker_task_start
   -> worker_execute
+  -> supervisor_execute (only after Worker attempt limit is exhausted)
   -> review_task
   -> advance_task
   -> final_check
@@ -165,8 +171,13 @@ START
 
 Error and rejection branches:
 
-- `worker_execute -> handle_worker_error -> worker_task_start | advance_task`
-- `review_task -> handle_review_failure -> worker_task_start | advance_task`
+- `worker_execute -> handle_worker_error -> worker_task_start | supervisor_execute`
+- `review_task -> handle_review_failure -> worker_task_start | supervisor_execute`
+
+When a Worker cannot complete the same task within
+`CODING_AGENT_MAX_ATTEMPTS`, the graph no longer skips the task. It invokes the
+Supervisor to produce the implementation directly, runs the selected tests, and
+then routes successful takeover output through the normal review gate.
 
 Workers run sequentially. Each Worker receives one task with allowed files,
 forbidden files, task context, acceptance criteria, and self-test commands.

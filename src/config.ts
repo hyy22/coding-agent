@@ -53,7 +53,7 @@ export const getConfig = (): AppConfig => {
       process.env.WORKER_OPENAI_BASE_URL ||
       process.env.WORKER_BASE_URL ||
       process.env.OPENAI_BASE_URL,
-    maxWorkerAttempts: Number(process.env.CODING_AGENT_MAX_ATTEMPTS || 2),
+    maxWorkerAttempts: positiveIntegerFromEnv("CODING_AGENT_MAX_ATTEMPTS", 2),
     recursionLimit: positiveIntegerFromEnv("CODING_AGENT_RECURSION_LIMIT", 250),
     commandTimeoutMs: Number(process.env.CODING_AGENT_COMMAND_TIMEOUT_MS || 120_000),
     configFiles,

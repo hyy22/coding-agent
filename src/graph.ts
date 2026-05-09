@@ -11,10 +11,12 @@ import {
   routeAfterFinalCheck,
   routeAfterReview,
   routeAfterReviewFailure,
+  routeAfterSupervisor,
   routeAfterTaskStart,
   routeAfterWorker,
   routeAfterWorkerError,
   splitTasks,
+  supervisorExecute,
   understandRequirement,
   workerExecute,
   workerTaskStart,
@@ -29,6 +31,7 @@ const workflow = new StateGraph(CodingAgentAnnotation)
   .addNode("split_tasks", splitTasks)
   .addNode("worker_task_start", workerTaskStart)
   .addNode("worker_execute", workerExecute)
+  .addNode("supervisor_execute", supervisorExecute)
   .addNode("handle_worker_error", handleWorkerError)
   .addNode("review_task", reviewTask)
   .addNode("handle_review_failure", handleReviewFailure)
@@ -43,7 +46,7 @@ const workflow = new StateGraph(CodingAgentAnnotation)
   .addConditionalEdges("worker_task_start", routeAfterTaskStart, {
     worker_execute: "worker_execute",
     final_check: "final_check",
-    advance_task: "advance_task",
+    supervisor_execute: "supervisor_execute",
   })
   .addConditionalEdges("worker_execute", routeAfterWorker, {
     handle_worker_error: "handle_worker_error",
@@ -51,6 +54,11 @@ const workflow = new StateGraph(CodingAgentAnnotation)
   })
   .addConditionalEdges("handle_worker_error", routeAfterWorkerError, {
     worker_task_start: "worker_task_start",
+    supervisor_execute: "supervisor_execute",
+    advance_task: "advance_task",
+  })
+  .addConditionalEdges("supervisor_execute", routeAfterSupervisor, {
+    review_task: "review_task",
     advance_task: "advance_task",
   })
   .addConditionalEdges("review_task", routeAfterReview, {
@@ -59,6 +67,7 @@ const workflow = new StateGraph(CodingAgentAnnotation)
   })
   .addConditionalEdges("handle_review_failure", routeAfterReviewFailure, {
     worker_task_start: "worker_task_start",
+    supervisor_execute: "supervisor_execute",
     advance_task: "advance_task",
   })
   .addEdge("advance_task", "worker_task_start")

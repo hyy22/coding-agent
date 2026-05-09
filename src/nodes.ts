@@ -169,6 +169,7 @@ export const workerExecute = async (
     const failedTest = testResults.find((item) => item.exitCode !== 0 || item.timedOut);
     const result: WorkerResult = {
       taskId: task.id,
+      executor: "worker",
       status: failedTest ? "error" : "completed",
       modifiedFiles,
       implementationNotes: response.value.explanation,
@@ -188,6 +189,7 @@ export const workerExecute = async (
       }),
       logs: appendLog(state, "worker_execute", "Worker task completed.", {
         taskId: task.id,
+        executor: "worker",
         status: result.status,
         usedFallback: response.usedFallback,
         modifiedFiles,
@@ -203,6 +205,7 @@ export const workerExecute = async (
     const recorded = recordError("worker_execute", error, task.id);
     const result: WorkerResult = {
       taskId: task.id,
+      executor: "worker",
       status: "error",
       modifiedFiles: [],
       implementationNotes: "Worker failed before producing a valid implementation.",
@@ -219,6 +222,95 @@ export const workerExecute = async (
       worker_results: [...state.worker_results, result],
       task_list: updateTask(state.task_list, task.id, { status: "failed" }),
       logs: appendLog(state, "worker_execute", "Worker errored.", recorded),
+    };
+  }
+};
+
+export const supervisorExecute = async (
+  state: CodingAgentGraphState,
+): Promise<CodingAgentGraphUpdate> => {
+  const task = state.task_list[state.current_task_index];
+  if (!task) {
+    return {};
+  }
+
+  try {
+    const response = await models.planSupervisorTakeoverTask({
+      task,
+      context: state.code_context_summary,
+      memoryRules: state.memory_rules,
+      previousResults: state.worker_results.filter((item) => item.taskId === task.id),
+      reviewResults: state.review_results.filter((item) => item.taskId === task.id),
+      maxWorkerAttempts: config.maxWorkerAttempts,
+    });
+    const modifiedFiles = await workspace.applyFilePatches(
+      response.value.filePatches,
+      task.allowedFiles,
+      task.forbiddenFiles,
+    );
+    const testCommands =
+      response.value.testCommands.length > 0
+        ? response.value.testCommands
+        : task.recommendedTestCommands;
+    const testResults = await workspace.runCommands(testCommands);
+    const failedTest = testResults.find((item) => item.exitCode !== 0 || item.timedOut);
+    const result: WorkerResult = {
+      taskId: task.id,
+      executor: "supervisor",
+      status: failedTest ? "error" : "completed",
+      modifiedFiles,
+      implementationNotes: response.value.explanation,
+      testCommands,
+      testResults,
+      risks: response.value.risks,
+      needsSupervisor: response.value.needsSupervisor,
+      error: failedTest?.stderr,
+      attempt: task.attempts,
+      completedAt: new Date().toISOString(),
+    };
+
+    return {
+      worker_results: [...state.worker_results, result],
+      task_list: updateTask(state.task_list, task.id, {
+        status: result.status === "completed" ? "passed" : "failed",
+      }),
+      logs: appendLog(state, "supervisor_execute", "Supervisor took over Worker task.", {
+        taskId: task.id,
+        executor: "supervisor",
+        status: result.status,
+        usedFallback: response.usedFallback,
+        attempts: task.attempts,
+        maxWorkerAttempts: config.maxWorkerAttempts,
+        modifiedFiles,
+        testCommands,
+        testResults: testResults.map((item) => ({
+          command: item.command,
+          exitCode: item.exitCode,
+          timedOut: item.timedOut,
+        })),
+      }),
+    };
+  } catch (error) {
+    const recorded = recordError("supervisor_execute", error, task.id);
+    const result: WorkerResult = {
+      taskId: task.id,
+      executor: "supervisor",
+      status: "error",
+      modifiedFiles: [],
+      implementationNotes: "Supervisor takeover failed before producing a valid implementation.",
+      testCommands: task.recommendedTestCommands,
+      testResults: [],
+      risks: ["Manual intervention may be required."],
+      needsSupervisor: true,
+      error: recorded.message,
+      attempt: task.attempts,
+      completedAt: new Date().toISOString(),
+    };
+    return {
+      errors: [...state.errors, recorded],
+      worker_results: [...state.worker_results, result],
+      task_list: updateTask(state.task_list, task.id, { status: "failed" }),
+      logs: appendLog(state, "supervisor_execute", "Supervisor takeover errored.", recorded),
     };
   }
 };
@@ -355,7 +447,7 @@ export const routeAfterTaskStart = (state: CodingAgentGraphState): string => {
     return "final_check";
   }
   if (task.attempts >= config.maxWorkerAttempts && task.status === "failed") {
-    return "advance_task";
+    return "supervisor_execute";
   }
   return "worker_execute";
 };
@@ -367,23 +459,38 @@ export const routeAfterWorker = (state: CodingAgentGraphState): string => {
 
 export const routeAfterWorkerError = (state: CodingAgentGraphState): string => {
   const task = state.task_list[state.current_task_index];
-  if (!task || task.attempts >= config.maxWorkerAttempts) {
+  if (!task) {
     return "advance_task";
+  }
+  if (task.attempts >= config.maxWorkerAttempts) {
+    return "supervisor_execute";
   }
   return "worker_task_start";
 };
 
 export const routeAfterReview = (state: CodingAgentGraphState): string => {
   const review = latestReviewResult(state);
+  const result = latestWorkerResult(state);
+  if (review?.status !== "approved" && result?.executor === "supervisor") {
+    return "advance_task";
+  }
   return review?.status === "approved" ? "advance_task" : "handle_review_failure";
 };
 
 export const routeAfterReviewFailure = (state: CodingAgentGraphState): string => {
   const task = state.task_list[state.current_task_index];
-  if (!task || task.attempts >= config.maxWorkerAttempts) {
+  if (!task) {
     return "advance_task";
   }
+  if (task.attempts >= config.maxWorkerAttempts) {
+    return "supervisor_execute";
+  }
   return "worker_task_start";
+};
+
+export const routeAfterSupervisor = (state: CodingAgentGraphState): string => {
+  const result = latestWorkerResult(state);
+  return result?.status === "completed" ? "review_task" : "advance_task";
 };
 
 export const routeAfterFinalCheck = (state: CodingAgentGraphState): string =>

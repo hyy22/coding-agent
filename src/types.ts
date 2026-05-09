@@ -75,6 +75,7 @@ export interface CommandResult {
 
 export interface WorkerResult {
   taskId: string;
+  executor?: AgentRole;
   status: "completed" | "error";
   modifiedFiles: string[];
   implementationNotes: string;
