@@ -11,6 +11,7 @@ export const getCheckpointer = (): SqliteSaver => {
 };
 
 export const threadConfig = (threadId: string) => ({
+  recursionLimit: getConfig().recursionLimit,
   configurable: {
     thread_id: threadId,
   },

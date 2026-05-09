@@ -13,6 +13,7 @@ export interface AppConfig {
   supervisorBaseURL?: string;
   workerBaseURL?: string;
   maxWorkerAttempts: number;
+  recursionLimit: number;
   commandTimeoutMs: number;
   configFiles: string[];
 }
@@ -53,6 +54,7 @@ export const getConfig = (): AppConfig => {
       process.env.WORKER_BASE_URL ||
       process.env.OPENAI_BASE_URL,
     maxWorkerAttempts: Number(process.env.CODING_AGENT_MAX_ATTEMPTS || 2),
+    recursionLimit: positiveIntegerFromEnv("CODING_AGENT_RECURSION_LIMIT", 250),
     commandTimeoutMs: Number(process.env.CODING_AGENT_COMMAND_TIMEOUT_MS || 120_000),
     configFiles,
   };
@@ -104,4 +106,14 @@ const applyEnvFile = (configPath: string, allowOverrideLoaded: boolean): boolean
     process.env[key] = value;
   }
   return true;
+};
+
+const positiveIntegerFromEnv = (key: string, fallback: number): number => {
+  const raw = process.env[key];
+  if (!raw) {
+    return fallback;
+  }
+
+  const value = Number(raw);
+  return Number.isInteger(value) && value > 0 ? value : fallback;
 };

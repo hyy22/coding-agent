@@ -74,10 +74,15 @@ SUPERVISOR_MODEL=gpt-4.1
 WORKER_MODEL=gpt-4.1-mini
 CODING_AGENT_DB=
 CODING_AGENT_WORKSPACE=.
+CODING_AGENT_RECURSION_LIMIT=250
 ```
 
 When `CODING_AGENT_DB` is unset, checkpoints are stored at
 `~/.coding-agent/checkpoints.sqlite`.
+
+`CODING_AGENT_RECURSION_LIMIT` controls the LangGraph super-step limit for one
+run or resume invocation. The default is `250` so sequential multi-task runs and
+retry/review loops can finish without hitting LangGraph's default limit of `25`.
 
 When LangSmith tracing is enabled with a valid `LANGSMITH_API_KEY`, LLM calls,
 node execution, tool-like workspace operations, errors, and logs are visible
